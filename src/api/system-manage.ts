@@ -8,7 +8,7 @@
  * - Logto 投影视图（users/tenants/organizations/user_tenants/role/tenant_role）只读；写路径在 Logto Console
  * - 分页：搜索类 RPC 自带 p_limit/p_offset（后端上限 100）；视图用 getViewPage（Content-Range）
  */
-import { postRpc, getViewPage } from './request'
+import { postRpc, getView, getViewPage } from './request'
 import { toIsoLocal } from '@/utils/date'
 
 // ============================================================================
@@ -209,6 +209,14 @@ export function getMenuList(
     order: 'order_num.asc',
     filters
   })
+}
+
+/** 授权树菜单节点（角色授权弹窗组树用：只取 4 列，不分页、不计总数——菜单量级百级） */
+export function getMenuTreeNodes() {
+  return getView<Pick<Api.Menu.MenuAdminNode, 'id' | 'parent_id' | 'menu_name' | 'menu_type'>>(
+    'iam_menu',
+    { select: 'id,parent_id,menu_name,menu_type', order: 'order_num.asc', limit: 1000 }
+  )
 }
 
 /** 创建菜单（rpc_create_menu；platform:menu:create；038 签名：+remark/route_name/is_link/is_iframe/redirect/is_cache；

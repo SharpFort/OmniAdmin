@@ -1,12 +1,17 @@
 <!-- 角色授权菜单弹窗（055 单表化：授权树 = 菜单树勾选；参考 sharpfort-net-vue：
-  大弹窗 + 全部展开/选择/计数工具条 + 仅展示菜单名，按钮节点横向排列；数据范围拆分为独立弹窗） -->
+  大弹窗 + 全部展开/选择/计数工具条 + 仅展示菜单名，按钮节点横向排列；数据范围拆分为独立弹窗）
+  性能与正确性：
+  - 菜单树对所有角色相同：随组件实例缓存、只取组树所需 4 列，与角色权限并行请求；
+    树数据只赋值一次，再次打开只更新勾选，不重渲染整棵树（因此不用 destroy-on-close）
+  - check-strictly 原样回显绑定集合：非严格模式勾父目录会连带勾选全部子孙，保存即越权；
+    父子联动由 handleNodeCheck 自行实现
+  - 节点类名经 treeProps.class 渲染时给出，替代渲染后 DOM 扫描与 :has() 选择器 -->
 <template>
   <ElDialog
     :model-value="visible"
     :title="`授权菜单 - ${roleCode}`"
     :width="dialogWidth"
     align-center
-    destroy-on-close
     class="role-permission-dialog"
     @update:model-value="emit('update:visible', $event)"
   >
@@ -35,11 +40,12 @@
           v-loading="loading"
           :data="menuTree"
           show-checkbox
+          check-strictly
           node-key="id"
           :default-expand-all="true"
-          :props="{ label: 'label', children: 'children' }"
+          :props="treeProps"
           class="permission-tree"
-          @check="handleCheck"
+          @check="handleNodeCheck"
         />
       </ElScrollbar>
     </div>
@@ -52,8 +58,8 @@
 </template>
 
 <script setup lang="ts">
-  import type { ElTree } from 'element-plus'
-  import { getMenuList, getRolePermissions, setRoleMenus } from '@/api/system-manage'
+  import type { ElTree, TreeOptionProps } from 'element-plus'
+  import { getMenuTreeNodes, getRolePermissions, setRoleMenus } from '@/api/system-manage'
   import { ElMessage } from 'element-plus'
 
   const props = defineProps<{
@@ -71,7 +77,8 @@
   const treeRef = ref<InstanceType<typeof ElTree>>()
   const isExpandAll = ref(true)
   const isSelectAll = ref(false)
-  const menuTree = ref<any[]>([])
+  // 树数据交给 ElTree 自建节点模型，无需深层响应式；引用不变即不触发重渲染
+  const menuTree = shallowRef<MenuTreeNode[]>([])
   const checkedCount = ref(0)
 
   /** 响应式弹窗宽度（参考 sharpfort-net-vue） */
@@ -92,8 +99,22 @@
     children?: MenuTreeNode[]
   }
 
+  /** 组树所需的菜单行（getMenuTreeNodes 只取这 4 列） */
+  type MenuNodeRow = Pick<Api.Menu.MenuAdminNode, 'id' | 'parent_id' | 'menu_name' | 'menu_type'>
+
+  /** 节点类名渲染时给出：按钮节点横排、子级含按钮的节点子容器换行 */
+  const treeProps: TreeOptionProps = {
+    label: 'label',
+    children: 'children',
+    class: (data) => {
+      const node = data as MenuTreeNode
+      const hasButtonChildren = node.children?.some((child) => child.menu_type === 'button')
+      return `menu-type-${node.menu_type}${hasButtonChildren ? ' has-button-children' : ''}`
+    }
+  }
+
   /** iam_menu 扁平 → 树（前端两遍构建；仅保留名称/类型用于布局） */
-  const buildMenuTree = (items: Api.Menu.MenuAdminNode[]): MenuTreeNode[] => {
+  const buildMenuTree = (items: MenuNodeRow[]): MenuTreeNode[] => {
     const nodeMap = new Map<string, MenuTreeNode>()
     items.forEach((item) => {
       nodeMap.set(item.id, {
@@ -116,57 +137,71 @@
     return roots
   }
 
-  /** 为树节点设置 data-menu-type 属性（按钮节点横向排列、目录/菜单纵向排列） */
-  const addMenuTypeAttributes = () => {
-    nextTick(() => {
-      if (!treeRef.value) return
-      const nodes = treeRef.value.$el.querySelectorAll('.el-tree-node')
-      nodes.forEach((node: HTMLElement) => {
-        const nodeKey = node.getAttribute('data-key')
-        if (nodeKey) {
-          const nodeData = findNodeData(menuTree.value, nodeKey)
-          if (nodeData?.menu_type) {
-            node.setAttribute('data-menu-type', nodeData.menu_type)
-          }
-        }
-      })
-    })
+  /**
+   * 菜单树缓存（随组件实例存续：角色页内多次打开 / 切换角色只拉角色权限）；
+   * parentOf 记录父子关系，供严格模式父子联动补齐祖先
+   */
+  let menuTreeCache: MenuTreeNode[] | null = null
+  const parentOf = new Map<string, string | null>()
+
+  const loadMenuTree = async (): Promise<MenuTreeNode[]> => {
+    if (menuTreeCache) return menuTreeCache
+    const rows = await getMenuTreeNodes()
+    parentOf.clear()
+    rows.forEach((row) => parentOf.set(row.id, row.parent_id))
+    menuTreeCache = buildMenuTree(rows)
+    return menuTreeCache
   }
 
-  const findNodeData = (nodes: any[], id: string): any => {
-    for (const node of nodes) {
-      if (node.id === id) return node
-      if (node.children?.length) {
-        const found = findNodeData(node.children, id)
-        if (found) return found
-      }
-    }
-    return null
-  }
-
-  /** 勾选变化 → 计数（checked + halfChecked） */
+  /** 勾选变化 → 计数（严格模式无半选，勾选集合即绑定集合） */
   const handleCheck = () => {
-    if (treeRef.value) {
-      checkedCount.value =
-        treeRef.value.getCheckedKeys().length + treeRef.value.getHalfCheckedKeys().length
+    checkedCount.value = treeRef.value?.getCheckedKeys().length ?? 0
+  }
+
+  const collectIds = (nodes: MenuTreeNode[], out: string[] = []): string[] => {
+    nodes.forEach((node) => {
+      out.push(node.id)
+      if (node.children?.length) collectIds(node.children, out)
+    })
+    return out
+  }
+
+  /**
+   * 严格模式下的父子联动（check-strictly 不再自动联动）：
+   * 勾选 → 补齐全部祖先（菜单递归要求父级也绑定）+ 全部子孙；取消 → 取消全部子孙（祖先保留）
+   */
+  const handleNodeCheck = (data: MenuTreeNode) => {
+    const tree = treeRef.value
+    if (!tree) return
+    const keys = new Set(tree.getCheckedKeys() as string[])
+    const descendants = collectIds(data.children ?? [])
+    if (keys.has(data.id)) {
+      let parentId = parentOf.get(data.id)
+      while (parentId) {
+        keys.add(parentId)
+        parentId = parentOf.get(parentId)
+      }
+      descendants.forEach((id) => keys.add(id))
+    } else {
+      descendants.forEach((id) => keys.delete(id))
     }
+    // 一次批量更新，避免逐个 setChecked 触发多轮渲染
+    tree.setCheckedKeys([...keys])
+    handleCheck()
   }
 
   const loadData = async () => {
     if (!props.roleCode) return
     loading.value = true
     try {
-      const menuResult = await getMenuList({ limit: 1000, offset: 0 })
-      menuTree.value = buildMenuTree(menuResult.items)
-
-      const detail = await getRolePermissions(props.roleCode)
-      const menuIds = detail.menus.map((item) => item.id)
-
-      nextTick(() => {
-        treeRef.value?.setCheckedKeys(menuIds)
-        handleCheck()
-        addMenuTypeAttributes()
-      })
+      // 菜单树（有缓存则不请求）与角色权限互不依赖，并行
+      const [tree, detail] = await Promise.all([loadMenuTree(), getRolePermissions(props.roleCode)])
+      // 只在首次赋值时渲染整棵树；之后同一引用，再次打开不重渲染
+      if (menuTree.value !== tree) menuTree.value = tree
+      await nextTick()
+      // check-strictly：绑定集合原样回显（不会因勾了父目录而连带勾选全部子孙）
+      treeRef.value?.setCheckedKeys(detail.menus.map((item) => item.id))
+      handleCheck()
     } catch (error) {
       console.error('加载权限数据失败:', error)
       ElMessage.error('加载权限数据失败')
@@ -176,16 +211,17 @@
   }
 
   /** 全部展开/收起 */
-  const toggleExpandAll = () => {
-    isExpandAll.value = !isExpandAll.value
+  const setExpandAll = (expanded: boolean) => {
+    isExpandAll.value = expanded
     const nodes = treeRef.value?.store.nodesMap
     if (nodes) {
       for (const key in nodes) {
-        nodes[key].expanded = isExpandAll.value
+        nodes[key].expanded = expanded
       }
     }
-    nextTick(() => addMenuTypeAttributes())
   }
+
+  const toggleExpandAll = () => setExpandAll(!isExpandAll.value)
 
   /** 全部选择/取消全选 */
   const toggleSelectAll = () => {
@@ -210,14 +246,12 @@
     return keys
   }
 
-  /** 保存：checked + halfChecked 合并（半选父节点也要进绑定集） */
+  /** 保存：严格模式下勾选集合即完整绑定集合（祖先已由 handleNodeCheck 补齐） */
   const handleSave = async () => {
     if (!props.roleCode) return
     saving.value = true
     try {
-      const checked = treeRef.value?.getCheckedKeys() || []
-      const halfChecked = treeRef.value?.getHalfCheckedKeys() || []
-      const menuIds = [...new Set([...checked, ...halfChecked])] as string[]
+      const menuIds = (treeRef.value?.getCheckedKeys() ?? []) as string[]
 
       await setRoleMenus(props.roleCode, menuIds)
       ElMessage.success('权限保存成功')
@@ -234,7 +268,8 @@
     () => props.visible,
     (val) => {
       if (val) {
-        isExpandAll.value = true
+        // 树实例跨打开复用：上次收起过则恢复全部展开
+        if (!isExpandAll.value) setExpandAll(true)
         isSelectAll.value = false
         checkedCount.value = 0
         loadData()
@@ -292,8 +327,8 @@
       font-size: 16px;
     }
 
-    // 按钮类型节点横向排列（参考 sharpfort-net-vue）
-    :deep(.el-tree-node[data-menu-type='button']) {
+    // 按钮类型节点横向排列（类名由 treeProps.class 渲染时给出；参考 sharpfort-net-vue）
+    :deep(.el-tree-node.menu-type-button) {
       display: inline-block;
       margin-right: 8px;
       margin-bottom: 4px;
@@ -305,27 +340,23 @@
       }
     }
 
-    // 目录/菜单保持纵向排列
-    :deep(.el-tree-node[data-menu-type='directory']),
-    :deep(.el-tree-node[data-menu-type='menu']) {
+    // 目录/菜单保持纵向排列（在换行容器中独占一行）
+    :deep(.el-tree-node.menu-type-directory),
+    :deep(.el-tree-node.menu-type-menu) {
       display: block;
       width: 100%;
     }
 
-    // 子节点容器：含按钮用 flex 换行，否则块级
     :deep(.el-tree-node__children) {
       padding-left: 24px;
+    }
 
-      &:has([data-menu-type='button']) {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0;
-        align-items: flex-start;
-      }
-
-      &:not(:has([data-menu-type='button'])) {
-        display: block;
-      }
+    // 子级含按钮：子容器 flex 换行（替代 :has()，避免整树样式重算）
+    :deep(.el-tree-node.has-button-children > .el-tree-node__children) {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0;
+      align-items: flex-start;
     }
   }
 </style>
