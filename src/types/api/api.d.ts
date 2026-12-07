@@ -299,12 +299,32 @@ declare namespace Api {
       updated_at: string
     }
 
-    /** 字典类型+数据项聚合（v_dict_list；items 为 json 数组） */
-    interface DictListItem {
+    /** 字典项聚合结构（v_dict_list.items 元素） */
+    interface DictItem {
+      id: string
+      label: string
+      value: string
+      type: string
+      is_default: boolean
+      sort_no: number
+      status: boolean
+    }
+
+    /** 字典类型+数据项聚合行（api_v1_platform.v_dict_list） */
+    interface DictListRow {
+      id: string
+      tenant_id: string
+      organization_id: string | null
       dict_name: string
       dict_label: string
-      items: DictData[]
+      status: boolean
+      sort_no: number
+      remark: string | null
+      items: DictItem[]
     }
+
+    /** 字典类型+数据项聚合（v_dict_list；items 为 json 数组） */
+    type DictListItem = DictListRow
 
     /** 租户（业务组织；rpc_list_tenants.items，D27 输出 organization_id/tenant_id 双列） */
     interface Tenant {

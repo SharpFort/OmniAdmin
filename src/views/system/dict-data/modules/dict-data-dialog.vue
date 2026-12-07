@@ -59,6 +59,7 @@
 
 <script setup lang="ts">
   import { getDictTypes, createDictData, updateDictData } from '@/api/dict'
+  import { invalidateDictCache } from '@/composables/useDict'
   import { ElMessage } from 'element-plus'
   import type { FormInstance, FormRules } from 'element-plus'
 
@@ -66,10 +67,11 @@
     visible: boolean
     type: 'add' | 'edit'
     editData: Api.SystemManage.DictData | null
+    defaultDictName?: string
   }>()
   const emit = defineEmits<{
     (e: 'update:visible', value: boolean): void
-    (e: 'submit'): void
+    (e: 'submit', dictName?: string): void
   }>()
 
   const formRef = ref<FormInstance>()
@@ -118,7 +120,7 @@
         form.sort_no = props.editData.sort_no
         form.status = String(props.editData.status)
       } else {
-        form.dict_name = ''
+        form.dict_name = props.defaultDictName?.trim() || ''
         form.item_label = ''
         form.item_value = ''
         form.item_type = 'string'
@@ -148,6 +150,7 @@
           p_is_default: form.is_default,
           p_sort_no: form.sort_no
         })
+        invalidateDictCache(form.dict_name)
         ElMessage.success('创建成功')
       } else if (props.editData) {
         await updateDictData({
@@ -159,10 +162,11 @@
           p_sort_no: form.sort_no,
           p_status: form.status === 'active'
         })
+        invalidateDictCache(form.dict_name)
         ElMessage.success('更新成功')
       }
       emit('update:visible', false)
-      emit('submit')
+      emit('submit', form.dict_name)
     } catch (error) {
       console.error('保存数据项失败:', error)
     } finally {

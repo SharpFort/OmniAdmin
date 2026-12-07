@@ -49,6 +49,7 @@
 <script setup lang="ts">
   import { useTableColumns } from '@/hooks/core/useTableColumns'
   import { getDictTypes, deleteDictType } from '@/api/dict'
+  import { invalidateDictCache } from '@/composables/useDict'
   import ArtButtonTable from '@/components/core/forms/art-button-table/index.vue'
   import DictSearch from './modules/dict-search.vue'
   import DictDataDialog from './modules/dict-data-dialog.vue'
@@ -188,6 +189,7 @@
         { confirmButtonText: '确定', cancelButtonText: '取消', type: 'warning' }
       )
       await deleteDictType(row.id)
+      invalidateDictCache(row.dict_name)
       ElMessage.success('删除成功')
       getData()
     } catch (error) {

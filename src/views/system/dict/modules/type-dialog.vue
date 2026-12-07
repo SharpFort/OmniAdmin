@@ -43,6 +43,7 @@
 
 <script setup lang="ts">
   import { createDictType, updateDictType } from '@/api/dict'
+  import { invalidateDictCache } from '@/composables/useDict'
   import { ElMessage } from 'element-plus'
   import type { FormInstance, FormRules } from 'element-plus'
 
@@ -109,6 +110,7 @@
           p_tenant_scoped: form.tenant_scoped,
           p_sort_no: form.sort_no
         })
+        invalidateDictCache(form.dict_name)
         ElMessage.success('创建成功')
       } else if (props.editData) {
         await updateDictType({
@@ -117,6 +119,7 @@
           p_sort_no: form.sort_no,
           p_status: form.status === 'active'
         })
+        invalidateDictCache(props.editData.dict_name)
         ElMessage.success('更新成功')
       }
       emit('update:visible', false)

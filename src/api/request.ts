@@ -59,6 +59,8 @@ export interface GetViewParams {
    * Accept-Profile 头（如 citywalk 的 'api_v1_content_places'）；缺省走 default（api_v1_platform）
    */
   schema?: string
+  /** 静默模式：请求失败时不弹全局 ElMessage 错误提示，由调用方自行降级处理 */
+  silent?: boolean
 }
 
 /** RPC 调用可选项（2026-10-16 跨域支持） */
@@ -123,8 +125,8 @@ function parseContentRangeTotal(headers: Record<string, unknown>): number {
   return match && match[1] !== '*' ? parseInt(match[1], 10) : 0
 }
 
-/** 统一错误拦截（42501 → 无权限全局提示；P0001 → 业务错误提示） */
-function handleError(error: unknown): never {
+/** 统一错误拦截（42501 → 无权限全局提示；P0001 → 业务错误提示；silent=true 时跳过全局弹窗） */
+function handleError(error: unknown, silent = false): never {
   if (axios.isAxiosError(error) && error.response?.data) {
     const data = error.response.data as Partial<PostgrestErrorBody>
     if (data.code) {
@@ -134,18 +136,22 @@ function handleError(error: unknown): never {
         details: data.details ?? null,
         hint: data.hint ?? null
       })
-      if (data.code === '42501') {
-        ElMessage.warning('无权限执行该操作，请联系管理员')
-      } else if (data.code === 'P0001') {
-        ElMessage.error(data.message || '业务处理失败')
-      } else {
-        ElMessage.error(data.message || `请求失败（${data.code}）`)
+      if (!silent) {
+        if (data.code === '42501') {
+          ElMessage.warning('无权限执行该操作，请联系管理员')
+        } else if (data.code === 'P0001') {
+          ElMessage.error(data.message || '业务处理失败')
+        } else {
+          ElMessage.error(data.message || `请求失败（${data.code}）`)
+        }
       }
       throw requestError
     }
   }
   const message = error instanceof Error ? error.message : '网络请求失败'
-  ElMessage.error(message)
+  if (!silent) {
+    ElMessage.error(message)
+  }
   throw error
 }
 
@@ -179,13 +185,13 @@ export async function getView<T = Record<string, unknown>>(
   view: string,
   params: GetViewParams = {}
 ): Promise<T[]> {
+  const { schema, silent, ...rest } = params
   try {
-    const { schema, ...rest } = params
     const config = await getConfig({ headers: profileHeaders(schema) })
     const response = await axios.get<T[]>(`/${view}${buildQuery(rest)}`, config)
     return response.data
   } catch (error) {
-    return handleError(error)
+    return handleError(error, silent)
   }
 }
 
@@ -198,8 +204,8 @@ export async function getViewPage<T = Record<string, unknown>>(
   view: string,
   params: GetViewParams = {}
 ): Promise<Api.Common.PageResult<T>> {
+  const { schema, silent, limit = 20, offset = 0, ...rest } = params
   try {
-    const { schema, limit = 20, offset = 0, ...rest } = params
     const config = await getConfig({
       headers: { Prefer: 'count=exact', ...profileHeaders(schema) }
     })
@@ -214,7 +220,7 @@ export async function getViewPage<T = Record<string, unknown>>(
       offset
     }
   } catch (error) {
-    return handleError(error)
+    return handleError(error, silent)
   }
 }
 

@@ -5,7 +5,27 @@
  * - dict_type / dict_data：视图查询（分页）
  * - 6 个 CRUD RPC（platform:dict:create/update/delete；全局字典仅超管）
  */
-import { postRpc, getViewPage } from './request'
+import { postRpc, getView, getViewPage } from './request'
+
+export type DictItem = Api.SystemManage.DictItem
+export type DictListRow = Api.SystemManage.DictListRow
+
+/**
+ * 按字典编码查询启用状态的字典聚合列表（v_dict_list）
+ * - 显式过滤主表 status=eq.true（后端视图仅过滤了子项 status）
+ * - 显式指定 Accept-Profile: api_v1_platform
+ * - 可能返回 0、1 或 2 行（组织级 + 全局同名共存）
+ */
+export function getDictByName(dictName: string, options: { silent?: boolean } = {}) {
+  return getView<DictListRow>('v_dict_list', {
+    schema: 'api_v1_platform',
+    filters: {
+      dict_name: `eq.${dictName}`,
+      status: 'eq.true'
+    },
+    silent: options.silent ?? true
+  })
+}
 
 /** 字典类型+数据项聚合（v_dict_list，分页） */
 export function getDictList(params: { query?: string; limit?: number; offset?: number } = {}) {
@@ -19,9 +39,15 @@ export function getDictList(params: { query?: string; limit?: number; offset?: n
 }
 
 /** 字典类型列表（dict_type 视图，分页） */
-export function getDictTypes(params: { query?: string; limit?: number; offset?: number } = {}) {
+export function getDictTypes(
+  params: { dictName?: string; query?: string; limit?: number; offset?: number } = {}
+) {
   const filters: Record<string, string> = {}
-  if (params.query) filters['dict_name'] = `ilike.*${params.query}*`
+  if (params.dictName) {
+    filters['dict_name'] = `eq.${params.dictName}`
+  } else if (params.query) {
+    filters['dict_name'] = `ilike.*${params.query}*`
+  }
   return getViewPage<Api.SystemManage.DictType>('dict_type', {
     limit: params.limit ?? 50,
     offset: params.offset ?? 0,

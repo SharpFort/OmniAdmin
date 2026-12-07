@@ -30,15 +30,18 @@
         v-model:visible="dialogVisible"
         :type="dialogType"
         :edit-data="editData"
-        @submit="getData"
+        :default-dict-name="searchForm.dictName"
+        @submit="handleDialogSubmit"
       />
     </ElCard>
   </div>
 </template>
 
 <script setup lang="ts">
+  import { useRoute } from 'vue-router'
   import { useTableColumns } from '@/hooks/core/useTableColumns'
-  import { getDictDataList, deleteDictData } from '@/api/dict'
+  import { getDictDataList, getDictTypes, deleteDictData } from '@/api/dict'
+  import { invalidateDictCache } from '@/composables/useDict'
   import ArtButtonTable from '@/components/core/forms/art-button-table/index.vue'
   import DictDataSearch from './modules/dict-data-search.vue'
   import DictDataDialog from './modules/dict-data-dialog.vue'
@@ -48,9 +51,13 @@
 
   type DictData = Api.SystemManage.DictData
 
+  const route = useRoute()
+
   // 搜索表单（单一数据源：搜索/重置/分页均基于此；ArtSearchBar 空值自动剔除）
   const defaultSearchForm = () => ({ dictName: '', query: '' })
   const searchForm = ref(defaultSearchForm())
+  const exactDictName = ref('')
+  let routeResolveSeq = 0
 
   const loading = ref(false)
   const data = ref<DictData[]>([])
@@ -63,8 +70,11 @@
   const getData = async () => {
     loading.value = true
     try {
+      const isExactFilter =
+        Boolean(exactDictName.value) && searchForm.value.dictName === exactDictName.value
       const result = await getDictDataList({
-        dictNameLike: searchForm.value.dictName || undefined,
+        dictName: isExactFilter ? exactDictName.value : undefined,
+        dictNameLike: !isExactFilter ? searchForm.value.dictName || undefined : undefined,
         query: searchForm.value.query || undefined,
         limit: pagination.size,
         offset: (pagination.current - 1) * pagination.size
@@ -80,14 +90,53 @@
     }
   }
 
+  const extractQueryDictName = (raw: unknown): string => {
+    const val = Array.isArray(raw) ? raw[0] : raw
+    return typeof val === 'string' ? val.trim() : ''
+  }
+
+  const applyRouteDictName = async (rawQuery: unknown) => {
+    const target = extractQueryDictName(rawQuery)
+    const seq = ++routeResolveSeq
+
+    if (!target) {
+      searchForm.value.dictName = ''
+      exactDictName.value = ''
+      pagination.current = 1
+      await getData()
+      return
+    }
+
+    loading.value = true
+    try {
+      const typeResult = await getDictTypes({ dictName: target, limit: 1 })
+      if (seq !== routeResolveSeq) return
+      const valid = typeResult.items.some((item) => item.dict_name === target)
+      if (valid) {
+        searchForm.value.dictName = target
+        exactDictName.value = target
+      } else {
+        exactDictName.value = ''
+        ElMessage.warning(`字典编码「${target}」不存在或暂不可用，已展示全部字典数据`)
+      }
+    } catch {
+      if (seq !== routeResolveSeq) return
+      exactDictName.value = ''
+    }
+    pagination.current = 1
+    await getData()
+  }
+
   // 搜索 → 合并清洗后参数并跳回第 1 页（分页跳转规范：搜索/重置/改每页条数均回第 1 页）
   const handleSearch = (params: any) => {
+    exactDictName.value = ''
     Object.assign(searchForm.value, defaultSearchForm(), params)
     pagination.current = 1
     getData()
   }
   // 重置 → 恢复默认条件并跳回第 1 页
   const resetSearch = () => {
+    exactDictName.value = ''
     searchForm.value = defaultSearchForm()
     pagination.current = 1
     getData()
@@ -157,7 +206,25 @@
     }
   ])
 
-  onMounted(getData)
+  onMounted(() => {
+    void applyRouteDictName(route.query.dict_name)
+  })
+
+  watch(
+    () => [route.name, route.query.dict_name] as const,
+    ([name, queryDictName], [prevName, prevQueryDictName]) => {
+      if (name !== 'DictData') return
+      if (prevName === 'DictData' && queryDictName === prevQueryDictName) return
+      const target = extractQueryDictName(queryDictName)
+      if (!target && prevName !== 'DictData') return
+      void applyRouteDictName(queryDictName)
+    }
+  )
+
+  const handleDialogSubmit = (dictName?: string) => {
+    invalidateDictCache(dictName || undefined)
+    getData()
+  }
 
   const showDialog = (type: 'add' | 'edit', row?: DictData) => {
     dialogType.value = type
@@ -173,6 +240,7 @@
         { confirmButtonText: '确定', cancelButtonText: '取消', type: 'warning' }
       )
       await deleteDictData(row.id)
+      invalidateDictCache(row.dict_name)
       ElMessage.success('删除成功')
       getData()
     } catch (error) {

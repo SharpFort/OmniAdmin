@@ -80,6 +80,7 @@
 
 <script setup lang="ts">
   import { getDictDataList, createDictData, updateDictData, deleteDictData } from '@/api/dict'
+  import { invalidateDictCache } from '@/composables/useDict'
   import { ElMessage, ElMessageBox } from 'element-plus'
   import type { FormInstance, FormRules } from 'element-plus'
 
@@ -178,6 +179,7 @@
           p_is_default: itemForm.is_default,
           p_sort_no: itemForm.sort_no
         })
+        invalidateDictCache(props.dictName)
         ElMessage.success('创建成功')
       } else if (editItemData.value) {
         await updateDictData({
@@ -189,6 +191,7 @@
           p_sort_no: itemForm.sort_no,
           p_status: itemForm.status === 'active'
         })
+        invalidateDictCache(props.dictName)
         ElMessage.success('更新成功')
       }
       itemDialogVisible.value = false
@@ -209,6 +212,7 @@
         type: 'warning'
       })
       await deleteDictData(row.id)
+      invalidateDictCache(props.dictName)
       ElMessage.success('删除成功')
       loadItems()
       emit('submit')
